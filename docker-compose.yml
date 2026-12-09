@@ -1,0 +1,12 @@
+services:
+  api:
+    build: .
+    ports:
+      - "${API_PORT:-8000}:8000"
+    environment:
+      DATABASE_PATH: ${DATABASE_PATH:-/data/wiremit.db}
+    volumes:
+      - wiremit_data:/data
+
+volumes:
+  wiremit_data:
