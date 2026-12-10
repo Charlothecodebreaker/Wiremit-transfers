@@ -4,7 +4,8 @@ from pathlib import Path
 import sqlite3
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query, status
+from fastapi import FastAPI, HTTPException, Query, Request, status
+import logging
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -16,7 +17,18 @@ SCHEMA_PATH = BASE_DIR / "schema.sql"
 DEFAULT_DB_PATH = BASE_DIR / "wiremit.db"
 ALLOWED_STATUSES = {"PENDING", "PAID", "FAILED", "CANCELLED"}
 
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
+logger = logging.getLogger("wiremit.security")
+
 app = FastAPI(title="Wiremit Transfers API", version="0.1.0")
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 class TransferCreate(BaseModel):
@@ -118,6 +130,7 @@ def create_transfer(payload: TransferCreate):
                 detail=f"Recipient {payload.recipientId} does not exist.",
             )
         if recipient["customer_id"] != payload.customerId:
+            logger.warning("Recipient ownership mismatch customer_id=%s recipient_id=%s", payload.customerId, payload.recipientId)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Recipient {payload.recipientId} does not belong to customer {payload.customerId}.",
@@ -138,6 +151,7 @@ def create_transfer(payload: TransferCreate):
         )
         conn.commit()
         transfer_id = cursor.lastrowid
+        logger.info("Transfer created transfer_id=%s customer_id=%s amount=%s", transfer_id, payload.customerId, amount_dec)
 
         row = conn.execute(
             "SELECT * FROM transfers WHERE id = ?;", (transfer_id,)
@@ -177,6 +191,7 @@ def cancel_transfer(transfer_id: int):
                 detail=f"Transfer {transfer_id} not found.",
             )
         if row["status"] != "PENDING":
+            logger.warning("Rejected cancel on non-pending transfer_id=%s status=%s", transfer_id, row["status"])
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Cannot cancel transfer with status '{row['status']}'. Only PENDING transfers can be cancelled.",
@@ -186,6 +201,7 @@ def cancel_transfer(transfer_id: int):
             "UPDATE transfers SET status = 'CANCELLED' WHERE id = ?;", (transfer_id,)
         )
         conn.commit()
+        logger.info("Transfer cancelled transfer_id=%s", transfer_id)
 
         updated = conn.execute(
             "SELECT * FROM transfers WHERE id = ?;", (transfer_id,)
